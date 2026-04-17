@@ -15,10 +15,13 @@ interface EnterpriseFormData {
   message: string
 }
 
-const list = "1b381e5e-39bd-11f1-ba4a-cdd4791f0c43"
+const EMAIL_OCTOPUS_LIST_ID = "1b381e5e-39bd-11f1-ba4a-cdd4791f0c43"
 
 function splitFullName(fullName: string) {
-  const parts = fullName.trim().split(/\s+/).filter((p) => p.length > 0)
+  const parts = fullName
+    .trim()
+    .split(/\s+/)
+    .filter((p) => p.length > 0)
   if (parts.length === 0) return { firstName: "", lastName: "" }
   if (parts.length === 1) return { firstName: parts[0], lastName: "" }
   return { firstName: parts[0], lastName: parts.slice(1).join(" ") }
@@ -40,15 +43,15 @@ function subscribe(email: string, fullName: string) {
     return Promise.resolve(false)
   }
 
-  const { firstName, lastName } = splitFullName(fullName)
+  const name = splitFullName(fullName)
   const fields: Record<string, string> = {}
-  if (firstName) fields.FirstName = firstName
-  if (lastName) fields.LastName = lastName
+  if (name.firstName) fields.FirstName = name.firstName
+  if (name.lastName) fields.LastName = name.lastName
 
   const payload: { email_address: string; fields?: Record<string, string> } = { email_address: email }
   if (Object.keys(fields).length) payload.fields = fields
 
-  return fetch(`https://api.emailoctopus.com/lists/${list}/contacts`, {
+  return fetch(`https://api.emailoctopus.com/lists/${EMAIL_OCTOPUS_LIST_ID}/contacts`, {
     method: "PUT",
     headers: {
       Authorization: `Bearer ${apiKey}`,
@@ -56,7 +59,13 @@ function subscribe(email: string, fullName: string) {
     },
     body: JSON.stringify(payload),
   }).then(
-    () => true,
+    (res) => {
+      if (!res.ok) {
+        console.error("EmailOctopus subscribe failed:", res.status, res.statusText)
+        return false
+      }
+      return true
+    },
     (err) => {
       console.error("Failed to subscribe enterprise email:", err)
       return false
@@ -92,43 +101,30 @@ ${body.company ? `${body.company}<br>` : ""}${body.email}<br>
 ${body.phone ? `${body.phone}<br>` : ""}`.trim()
 
     const [lead, mail, octopus] = await Promise.all([
-      Promise.resolve()
-        .then(() =>
-          createLead({
-            name: body.name,
-            role: body.role,
-            company: body.company,
-            email: body.email,
-            phone: body.phone,
-            message: body.message,
-          }),
-        )
-        .catch((err) => {
-          console.error("Failed to create Salesforce lead:", err)
+      createLead({
+        name: body.name,
+        role: body.role,
+        company: body.company,
+        email: body.email,
+        phone: body.phone,
+        message: body.message,
+      }).catch((err) => {
+        console.error("Failed to create Salesforce lead:", err)
+        return false
+      }),
+      AWS.sendEmail({
+        to: "contact@anoma.ly",
+        subject: `Enterprise Inquiry from ${body.name}`,
+        body: emailContent,
+        replyTo: body.email,
+      }).then(
+        () => true,
+        (err) => {
+          console.error("Failed to send enterprise email:", err)
           return false
-        }),
-      Promise.resolve()
-        .then(() =>
-          AWS.sendEmail({
-            to: "contact@anoma.ly",
-            subject: `Enterprise Inquiry from ${body.name}`,
-            body: emailContent,
-            replyTo: body.email,
-          }),
-        )
-        .then(
-          () => true,
-          (err) => {
-            console.error("Failed to send enterprise email:", err)
-            return false
-          },
-        ),
-      Promise.resolve()
-        .then(() => subscribe(body.email, body.name))
-        .catch((err) => {
-          console.error("Failed to subscribe enterprise email:", err)
-          return false
-        }),
+        },
+      ),
+      subscribe(body.email, body.name),
     ])
 
     if (!lead && !mail && !octopus) {
